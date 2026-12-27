@@ -141,6 +141,7 @@ def analyser_url(driver, conn, url_match, type_scan):
         pass
 
 if __name__ == "__main__":
+envoyer_telegram("✅ Test connexion Cloud OK - Radar actif !")
     conn = init_db()
     driver = creer_navigateur()
     op_dom = "www.oddsportal" + ".com"
