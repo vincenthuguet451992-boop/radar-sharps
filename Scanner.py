@@ -27,9 +27,31 @@ def envoyer_telegram(message):
         return
     domaine = "api.telegram" + ".org"
     try:
-        requests.post(f"https://{domaine}/bot{TELEGRAM_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=10)
+        requests.post(f"https://{domaine}/bot{TELEGRAM_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=10)
     except Exception:
         pass
+
+def recuperer_argent_joue(titre_match):
+    try:
+        equipe_dom = titre_match.split("-")[0].strip() if "-" in titre_match else titre_match.split("vs")[0].strip()
+        if len(equipe_dom) < 3:
+            return "Non disponible"
+        headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+        bf_dom = "www.betfair" + ".com"
+        res = requests.get(f"https://{bf_dom}/www/sports/navigation/facet/v1/search?textQuery={requests.utils.quote(equipe_dom)}&eventTypeIds=1", headers=headers, timeout=6)
+        if res.status_code != 200:
+            return "Non disponible (IP restreinte)"
+        events = res.json().get("attachments", {}).get("events", {})
+        if not events:
+            return "Non coté sur Exchange"
+        event_id = list(events.keys())[0]
+        res_mkt = requests.get(f"https://{bf_dom}/www/sports/exchange/readonly/v1/bymarket?_ak=nzIFcwyWhrlwYMrh&alt=json&eventIds={event_id}&types=MARKET_STATE", headers=headers, timeout=6)
+        if res_mkt.status_code == 200:
+            total = sum(float(m.get("state", {}).get("totalMatched", 0.0)) for et in res_mkt.json().get("eventTypes", []) for ev in et.get("eventNodes", []) for m in ev.get("marketNodes", []))
+            return f"{total:,.0f} € / £".replace(",", " ") if total > 0 else "0 € engagé"
+    except Exception:
+        return "Non disponible"
+    return "Non coté"
 
 def creer_navigateur():
     options = Options()
@@ -40,11 +62,11 @@ def creer_navigateur():
     options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
     return webdriver.Chrome(options=options)
 
-def verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, marche, ligne_jeu, minute_actu, score_actu, cote_actu):
+def verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, nom_marche, nom_colonne, ligne_jeu, minute_actu, score_actu, cote_actu):
     if cote_actu <= 1.05:
         return
-    c.execute("INSERT INTO historique_cotes (url, type_scan, bookie, marche, ligne, minute, score, cote) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (url_match, type_scan, bookie, marche, ligne_jeu, minute_actu, score_actu, cote_actu))
-    c.execute("SELECT minute, score, ligne, cote FROM historique_cotes WHERE url=? AND bookie=? AND marche=? AND ligne=? ORDER BY id DESC LIMIT 12", (url_match, bookie, marche, ligne_jeu))
+    c.execute("INSERT INTO historique_cotes (url, type_scan, bookie, marche, ligne, minute, score, cote) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (url_match, type_scan, bookie, nom_colonne, ligne_jeu, minute_actu, score_actu, cote_actu))
+    c.execute("SELECT minute, score, ligne, cote FROM historique_cotes WHERE url=? AND bookie=? AND marche=? AND ligne=? ORDER BY id DESC LIMIT 15", (url_match, bookie, nom_colonne, ligne_jeu))
     historique = c.fetchall()
 
     if len(historique) >= 2:
@@ -54,23 +76,32 @@ def verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, marc
             baisse = ((cote_depart - cote_actu) / cote_depart) * 100
             seuil = SEUIL_BAISSE_LIVE if type_scan == "LIVE" else SEUIL_BAISSE_PREMATCH
             if baisse >= seuil:
-                c.execute("SELECT 1 FROM alertes_envoyees WHERE url=? AND bookie=? AND marche=? AND ligne=?", (url_match, bookie, marche, ligne_jeu))
+                c.execute("SELECT 1 FROM alertes_envoyees WHERE url=? AND bookie=? AND marche=? AND ligne=?", (url_match, bookie, nom_colonne, ligne_jeu))
                 if c.fetchone() is None:
-                    tableau = "Min | Score | Line | Odds\n"
+                    argent_joue = recuperer_argent_joue(titre)
+                    tableau = f"Min | Score | Line | {nom_colonne}\n"
                     for h_min, h_score, h_ligne, h_cote in hist_meme_score:
                         tableau += f"{h_min:<3} | {h_score:<5} | {h_ligne:<4} | {h_cote:.2f}\n"
-                    msg = f"🚨 Suspicious ({bookie})\n⚽ {ligue_info}\n{titre}\n\n{marche} (Line {ligne_jeu}) | {baisse:.2f}% drop ({cote_depart:.2f} -> {cote_actu:.2f})\n\n<pre>{tableau}</pre>\n🔗 {url_match}"
+                    
+                    msg = (
+                        f"<b>{bookie}</b>\n"
+                        f"⚽ {ligue_info}\n"
+                        f"{titre}\n\n"
+                        f"{nom_marche} | {baisse:.2f}% drop ({cote_depart:.2f} -> {cote_actu:.2f})\n"
+                        f"💰 Argent joué : <b>{argent_joue}</b>\n\n"
+                        f"<pre>{tableau}</pre>"
+                    )
                     envoyer_telegram(msg)
-                    c.execute("INSERT INTO alertes_envoyees VALUES (?, ?, ?, ?)", (url_match, bookie, marche, ligne_jeu))
+                    c.execute("INSERT INTO alertes_envoyees VALUES (?, ?, ?, ?)", (url_match, bookie, nom_colonne, ligne_jeu))
 
 def analyser_url(driver, conn, url_match, type_scan):
     c = conn.cursor()
     try:
         driver.get(url_match)
         time.sleep(3)
-        titre = driver.title.replace(" Odds, Predictions & H2H | OddsPortal", "")
+        titre = driver.title.replace(" Odds, Predictions & H2H | OddsPortal", "").replace(" - ", " vs ")
         parties_url = url_match.split("/")
-        ligue_info = f"{parties_url[4].capitalize()} - {parties_url[5].replace('-', ' ').title()}" if len(parties_url) > 5 else "Football"
+        ligue_info = f"{parties_url[4].capitalize()} {parties_url[5].replace('-', ' ').title()}" if len(parties_url) > 5 else "Football"
 
         score_el = driver.find_elements(By.CSS_SELECTOR, "div[data-testid='game-score'], p.text-2xl")
         score_actu = score_el[0].text.strip().replace("\n", "-") if score_el else "0-0"
@@ -87,7 +118,7 @@ def analyser_url(driver, conn, url_match, type_scan):
             if bookie and len(cellules) >= 3:
                 for i in range(3):
                     try:
-                        verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, f"1X2 ({issues_1x2[i]})", "FT", minute_actu, score_actu, float(cellules[i].text.strip()))
+                        verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, "1X2", issues_1x2[i], "FT", minute_actu, score_actu, float(cellules[i].text.strip()))
                     except Exception:
                         continue
 
@@ -101,8 +132,8 @@ def analyser_url(driver, conn, url_match, type_scan):
             cellules = bloc.find_elements(By.CSS_SELECTOR, "p[data-testid*='odd-container']")
             if bookie and len(cellules) >= 2:
                 try:
-                    verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, "Totals (Over)", ligne_buts, minute_actu, score_actu, float(cellules[0].text.strip()))
-                    verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, "Totals (Under)", ligne_buts, minute_actu, score_actu, float(cellules[1].text.strip()))
+                    verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, "Totals", "Over", ligne_buts, minute_actu, score_actu, float(cellules[0].text.strip()))
+                    verifier_et_alerter(c, url_match, titre, ligue_info, type_scan, bookie, "Totals", "Under", ligne_buts, minute_actu, score_actu, float(cellules[1].text.strip()))
                 except Exception:
                     continue
         conn.commit()
