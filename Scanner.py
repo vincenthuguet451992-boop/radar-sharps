@@ -11,8 +11,8 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 BOOKMAKERS_SHARPS = ["Pinnacle", "SBOBET", "188BET", "12BET", "SBO", "Singbet", "Mansion88", "M88"]
-SEUIL_BAISSE_LIVE = 4.5
-SEUIL_BAISSE_PREMATCH = 4.5
+SEUIL_BAISSE_LIVE = 9.0
+SEUIL_BAISSE_PREMATCH = 9.0
 
 def init_db():
     conn = sqlite3.connect("radar_cloud.db")
